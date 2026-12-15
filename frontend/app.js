@@ -30,7 +30,7 @@ form.addEventListener("submit", async (event) => {
     input.value = "";
 
     try {
-        const reponse = await fetch("http://127.0.0.1:8000/chat", {
+       const reponse = await fetch("https://eko-ai-u2ao.onrender.com/chat", {
             method: "POST",
 
             headers: {
