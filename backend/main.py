@@ -1,29 +1,30 @@
+
+import os
+import re
+import requests
+import xml.etree.ElementTree as ET
+
+from urllib.parse import quote
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import requests
-import xml.etree.ElementTree as ET
-from urllib.parse import quote
-import re
 
-app = FastAPI()
+app = FastAPI(title="Eko AI")
 
-# Autoriser le frontend à communiquer avec Eko
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
 
 class ChatRequest(BaseModel):
     message: str
 
 
 # =========================================================
-# RECHERCHE ACTUALITÉS
+# ACTUALITÉS
 # =========================================================
 
 def rechercher_actualites(question):
@@ -36,15 +37,11 @@ def rechercher_actualites(question):
         reponse = requests.get(
             url,
             timeout=10,
-            headers={
-                "User-Agent": "Mozilla/5.0"
-            }
+            headers={"User-Agent": "Mozilla/5.0"}
         )
-
         reponse.raise_for_status()
 
         root = ET.fromstring(reponse.content)
-
         resultats = []
 
         for item in root.findall(".//item")[:8]:
@@ -54,19 +51,16 @@ def rechercher_actualites(question):
 
             if titre:
                 resultats.append(
-                    f"- {titre}\n"
-                    f"  Date : {date}\n"
-                    f"  Source : {lien}"
+                    f"- {titre}\nDate : {date}\nSource : {lien}"
                 )
 
-        if not resultats:
-            return "Aucune actualité récente trouvée."
-
-        return "\n\n".join(resultats)
+        return "\n\n".join(resultats) if resultats else (
+            "Aucune actualité récente trouvée."
+        )
 
     except Exception as erreur:
-        print("Erreur recherche Internet :", erreur)
-        return "Impossible d'accéder aux informations Internet."
+        print("Erreur actualités :", erreur)
+        return "Impossible de récupérer les actualités."
 
 
 # =========================================================
@@ -74,13 +68,9 @@ def rechercher_actualites(question):
 # =========================================================
 
 def rechercher_meteo(ville):
-
     try:
-        # Recherche de la ville
-        geo_url = "https://geocoding-api.open-meteo.com/v1/search"
-
         geo = requests.get(
-            geo_url,
+            "https://geocoding-api.open-meteo.com/v1/search",
             params={
                 "name": ville,
                 "count": 1,
@@ -89,29 +79,20 @@ def rechercher_meteo(ville):
             },
             timeout=10
         )
-
         geo.raise_for_status()
 
-        geo_data = geo.json()
+        resultats = geo.json().get("results", [])
 
-        if not geo_data.get("results"):
+        if not resultats:
             return None
 
-        lieu = geo_data["results"][0]
-
-        latitude = lieu["latitude"]
-        longitude = lieu["longitude"]
-        nom = lieu["name"]
-        pays = lieu.get("country", "")
-
-        # Récupération de la météo actuelle
-        meteo_url = "https://api.open-meteo.com/v1/forecast"
+        lieu = resultats[0]
 
         meteo = requests.get(
-            meteo_url,
+            "https://api.open-meteo.com/v1/forecast",
             params={
-                "latitude": latitude,
-                "longitude": longitude,
+                "latitude": lieu["latitude"],
+                "longitude": lieu["longitude"],
                 "current": (
                     "temperature_2m,"
                     "relative_humidity_2m,"
@@ -124,16 +105,13 @@ def rechercher_meteo(ville):
             },
             timeout=10
         )
-
         meteo.raise_for_status()
 
-        data = meteo.json()
-
-        current = data["current"]
+        current = meteo.json()["current"]
 
         return {
-            "ville": nom,
-            "pays": pays,
+            "ville": lieu["name"],
+            "pays": lieu.get("country", ""),
             "temperature": current["temperature_2m"],
             "ressentie": current["apparent_temperature"],
             "humidite": current["relative_humidity_2m"],
@@ -147,39 +125,73 @@ def rechercher_meteo(ville):
         return None
 
 
-# =========================================================
-# DÉTECTER LA VILLE DANS LA QUESTION
-# =========================================================
-
 def trouver_ville(question):
-
-    texte = question.strip()
-
-    # Exemples :
-    # "météo à Paris"
-    # "quel temps à Saint-Brieuc"
-    # "quel temps fait il a Lyon"
     correspondance = re.search(
-        r"\b(?:à|a|sur|pour)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\- ]+)",
-        texte,
+        r"\b(?:à|a|sur|pour)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\- ]*)",
+        question,
         re.IGNORECASE
     )
 
     if correspondance:
         ville = correspondance.group(1).strip()
-
-        # On enlève ce qui suit certaines expressions
         ville = re.split(
-            r"\b(?:dans|pour|demain|aujourd'hui|aujourd|ce soir|cette semaine)\b",
+            r"\b(?:dans|demain|aujourd'hui|ce soir|cette semaine)\b",
             ville,
             flags=re.IGNORECASE
-        )[0].strip()
-
+        )[0].strip(" ?!.,")
         if ville:
             return ville
 
-    # Si aucune ville n'est trouvée
-    return "Paris"
+    return "Saint-Brieuc"
+
+
+# =========================================================
+# INTELLIGENCE ARTIFICIELLE GEMINI
+# =========================================================
+
+def demander_a_gemini(prompt):
+
+    cle_api = os.getenv("GEMINI_API_KEY")
+
+    if not cle_api:
+        return "La clé API Gemini n'est pas configurée."
+
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+
+    try:
+        reponse = requests.post(
+            url,
+            headers={
+                "x-goog-api-key": cle_api,
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": "gemini-3.5-flash-lite",
+                "input": prompt,
+                "generation_config": {
+                    "temperature": 0.5,
+                    "max_output_tokens": 300
+                }
+            },
+            timeout=90
+        )
+
+        reponse.raise_for_status()
+        donnees = reponse.json()
+
+        texte = donnees.get("output_text", "")
+
+        if not texte:
+            for element in donnees.get("output", []):
+                for contenu in element.get("content", []):
+                    if contenu.get("type") == "text":
+                        texte += contenu.get("text", "")
+
+        return texte.strip() or "Je n'ai pas réussi à générer une réponse."
+
+    except Exception as erreur:
+        print("Erreur Gemini :", erreur)
+        return "Eko rencontre un problème avec son intelligence artificielle."
 
 
 # =========================================================
@@ -201,109 +213,73 @@ def home():
 @app.post("/chat")
 def chat(data: ChatRequest):
 
-    question = data.message.lower()
+    question = data.message.strip()
 
-    # Détecter une demande météo
+    if not question:
+        return {"response": "Écris-moi un message pour commencer."}
+
+    question_min = question.lower()
+
     mots_meteo = [
-        "météo",
-        "meteo",
-        "temps",
-        "température",
-        "temperature",
-        "pluie",
-        "vent",
-        "soleil"
+        "météo", "meteo", "temps",
+        "température", "temperature",
+        "pluie", "vent", "soleil"
     ]
 
-    demande_meteo = any(mot in question for mot in mots_meteo)
+    demande_meteo = any(
+        mot in question_min for mot in mots_meteo
+    )
 
-    # Si l'utilisateur demande la météo
     if demande_meteo:
 
-        # Pour commencer, on utilise Saint-Brieuc par défaut
-        ville = "Saint-Brieuc"
-
+        ville = trouver_ville(question)
         meteo = rechercher_meteo(ville)
 
         if not meteo:
             return {
-                "response": f"Je n'ai pas réussi à trouver la météo pour {ville}."
+                "response": f"Je n'ai pas trouvé la météo de {ville}."
             }
 
         prompt = f"""
-Tu es Eko AI, un assistant intelligent qui répond en français.
+Tu es Eko AI, un assistant intelligent francophone.
 
-L'utilisateur demande :
-{data.message}
+L'utilisateur demande : {question}
 
-Voici les données météo actuelles récupérées sur Internet :
+Voici les données météo actuelles :
 
 Ville : {meteo["ville"]}
 Pays : {meteo["pays"]}
 Température : {meteo["temperature"]} °C
-Température ressentie : {meteo["ressentie"]} °C
+Ressentie : {meteo["ressentie"]} °C
 Humidité : {meteo["humidite"]} %
 Précipitations : {meteo["pluie"]} mm
 Vent : {meteo["vent"]} km/h
 Code météo : {meteo["code_meteo"]}
 
-Réponds naturellement en français.
-
-Explique clairement la météo actuelle.
-Ne fabrique aucune information qui n'est pas présente dans les données.
+Réponds en français, clairement et brièvement.
+Utilise uniquement les données fournies.
+N'invente aucune information.
 """
 
-    # Sinon, rechercher les actualités
     else:
 
-        informations = rechercher_actualites(data.message)
+        informations = rechercher_actualites(question)
 
         prompt = f"""
-Tu es Eko AI, un assistant intelligent qui répond en français.
+Tu es Eko AI, un assistant intelligent francophone.
 
-L'utilisateur demande :
-{data.message}
+L'utilisateur demande : {question}
 
-Voici des informations récentes récupérées sur Internet :
+Informations récentes trouvées sur Internet :
 
 {informations}
 
-Réponds à l'utilisateur de manière claire et naturelle.
-
-Utilise les informations Internet lorsqu'elles sont pertinentes.
-
-Si les informations ne permettent pas de répondre correctement,
-dis-le honnêtement au lieu d'inventer.
+Réponds clairement, naturellement et brièvement.
+Utilise les informations lorsqu'elles sont pertinentes.
+Si elles ne suffisent pas, dis-le honnêtement.
+Ne fabrique aucune information.
 """
 
-    # Envoyer les informations à Ollama
-    try:
-
-        reponse = requests.post(
-            "http://127.0.0.1:11434/api/generate",
-            json={
-                "model": "llama3.2",
-                "prompt": prompt,
-                "stream": False
-            },
-            timeout=120
-        )
-
-        reponse.raise_for_status()
-
-        donnees = reponse.json()
-
-        return {
-            "response": donnees.get(
-                "response",
-                "Je n'ai pas réussi à générer une réponse."
-            )
-        }
-
-    except Exception as erreur:
-
-        print("Erreur Ollama :", erreur)
-
-        return {
-            "response": "Eko n'arrive pas à contacter Ollama."
-        }
+    return {
+        "response": demander_a_gemini(prompt)
+    }
